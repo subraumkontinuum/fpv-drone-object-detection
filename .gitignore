@@ -1,0 +1,22 @@
+# Model weights (fetched via download_model.py)
+*.onnx
+*.part
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Recorded output
+*.mp4
+*.avi
+*.jsonl
+
+# Node
+node_modules/
+package-lock.json
+
+# OS/editor noise
+.DS_Store
+*.log

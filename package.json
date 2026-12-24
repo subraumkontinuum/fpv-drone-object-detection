@@ -1,0 +1,12 @@
+{
+  "name": "fpv-uvc-rtmp-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Optional local RTMP relay: phone with the FPV receiver pushes here, fpv_detect.py reads it",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "node-media-server": "^4.0.0"
+  }
+}
