@@ -106,6 +106,8 @@ class LatestFrameReader:
         self.alive = True
         self.connected = False
         self.cap = open_fn()
+        fps = self.cap.get(cv2.CAP_PROP_FPS) if self.cap is not None else 0
+        self.fps = fps if 1 <= fps <= 240 else 0
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
@@ -236,6 +238,111 @@ class YoloModel:
         return out
 
 
+# ---------------------------------------------------------------- tracking
+
+def iou_matrix(a, b):
+    """IoU between box lists in (x, y, w, h) form."""
+    a = np.asarray(a, np.float32)[:, None, :]
+    b = np.asarray(b, np.float32)[None, :, :]
+    x1 = np.maximum(a[..., 0], b[..., 0])
+    y1 = np.maximum(a[..., 1], b[..., 1])
+    x2 = np.minimum(a[..., 0] + a[..., 2], b[..., 0] + b[..., 2])
+    y2 = np.minimum(a[..., 1] + a[..., 3], b[..., 1] + b[..., 3])
+    inter = np.clip(x2 - x1, 0, None) * np.clip(y2 - y1, 0, None)
+    union = a[..., 2] * a[..., 3] + b[..., 2] * b[..., 3] - inter
+    return inter / np.maximum(union, 1e-6)
+
+
+class Track:
+    __slots__ = ("id", "cls", "box", "vel", "conf", "best", "hits", "missed", "first", "last", "confirmed")
+
+    def __init__(self, tid, det, frame_no):
+        x, y, w, h, ci, c = det
+        self.id, self.cls, self.box = tid, ci, np.array([x, y, w, h], np.float32)
+        self.vel = np.zeros(2, np.float32)
+        self.conf = self.best = c
+        self.hits, self.missed = 1, 0
+        self.first = self.last = frame_no
+        self.confirmed = False
+
+    def predicted(self):
+        b = self.box.copy()
+        b[:2] += self.vel * (self.missed + 1)
+        return b
+
+
+class Tracker:
+    """Greedy IoU tracker with constant-velocity prediction.
+
+    Gives each object an ID across frames, so a car seen for 3 seconds counts once
+    instead of 90 times. A track is confirmed after `min_hits` detections and closed
+    after `max_age` frames without a match.
+    """
+
+    def __init__(self, iou=0.3, max_age=15, min_hits=3):
+        self.iou, self.max_age, self.min_hits = iou, max_age, min_hits
+        self.tracks, self.next_id = [], 1
+        self.totals = {}
+
+    def update(self, dets, frame_no):
+        """Returns (visible confirmed tracks, newly confirmed tracks, closed tracks)."""
+        new, closed = [], []
+        unmatched = list(range(len(dets)))
+        if self.tracks and dets:
+            m = iou_matrix([t.predicted() for t in self.tracks], [d[:4] for d in dets])
+            same = np.array([[t.cls == d[4] for d in dets] for t in self.tracks])
+            m = np.where(same, m, 0)
+            used_t, used_d = set(), set()
+            for ti, di in zip(*np.unravel_index(np.argsort(-m, axis=None), m.shape)):
+                if m[ti, di] < self.iou:
+                    break
+                if ti in used_t or di in used_d:
+                    continue
+                used_t.add(ti)
+                used_d.add(di)
+                t, d = self.tracks[ti], dets[di]
+                nb = np.array(d[:4], np.float32)
+                step = max(1, frame_no - t.last)
+                t.vel = 0.6 * t.vel + 0.4 * (nb[:2] - t.box[:2]) / step
+                t.box, t.conf = nb, d[5]
+                t.best = max(t.best, d[5])
+                t.hits += 1
+                t.missed = 0
+                t.last = frame_no
+                if not t.confirmed and t.hits >= self.min_hits:
+                    t.confirmed = True
+                    new.append(t)
+            unmatched = [i for i in range(len(dets)) if i not in used_d]
+        for t in self.tracks:
+            if t.last != frame_no:
+                t.missed += 1
+        for di in unmatched:
+            t = Track(self.next_id, dets[di], frame_no)
+            self.next_id += 1
+            if self.min_hits <= 1:
+                t.confirmed = True
+                new.append(t)
+            self.tracks.append(t)
+        keep = []
+        for t in self.tracks:
+            if t.missed > self.max_age:
+                if t.confirmed:
+                    closed.append(t)
+            else:
+                keep.append(t)
+        self.tracks = keep
+        for t in new:
+            self.totals[t.cls] = self.totals.get(t.cls, 0) + 1
+        # every current detection is drawn; only confirmed tracks carry an ID
+        visible = [t for t in self.tracks if t.missed == 0]
+        return visible, new, closed
+
+    def close_all(self):
+        closed = [t for t in self.tracks if t.confirmed]
+        self.tracks = []
+        return closed
+
+
 # ---------------------------------------------------------------- drawing
 
 def color_for(ci):
@@ -243,20 +350,28 @@ def color_for(ci):
     return tuple(int(c) for c in rng.integers(80, 256, 3))
 
 
-def draw_detections(frame, dets, labels):
-    for x, y, w, h, ci, conf in dets:
+def draw_detections(frame, dets, labels, ids=None):
+    for k, (x, y, w, h, ci, conf) in enumerate(dets):
         col = color_for(ci)
         cv2.rectangle(frame, (x, y), (x + w, y + h), col, 2)
-        text = f"{labels[ci] if 0 <= ci < len(labels) else ci} {conf:.2f}"
+        name = labels[ci] if 0 <= ci < len(labels) else ci
+        text = f"{name} #{ids[k]}" if ids and ids[k] else f"{name} {conf:.2f}"
         (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
         cv2.rectangle(frame, (x, max(0, y - th - 6)), (x + tw + 6, y), col, -1)
         cv2.putText(frame, text, (x + 3, max(th, y - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1)
 
 
-def draw_hud(frame, fps, infer_ms, n_dets, signal_ok, reason):
+def draw_hud(frame, fps, infer_ms, n_dets, signal_ok, reason, totals=None, labels=None):
     line = f"{fps:4.1f} fps | infer {infer_ms:4.0f} ms | {n_dets} obj"
     for col, th in (((0, 0, 0), 3), ((255, 255, 255), 1)):
         cv2.putText(frame, line, (10, frame.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, th)
+    if totals:
+        rows = sorted(totals.items(), key=lambda kv: -kv[1])[:8]
+        for i, (ci, cnt) in enumerate(rows):
+            text = f"{labels[ci]}: {cnt}"
+            y = 22 + i * 20
+            for col, th in (((0, 0, 0), 3), (color_for(ci), 1)):
+                cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, th)
     if not signal_ok:
         msg = f"NO SIGNAL ({reason})"
         (tw, _), _ = cv2.getTextSize(msg, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2)
@@ -344,7 +459,12 @@ def parse_args():
     ap.add_argument("--no-window", action="store_true", help="no OpenCV window (headless)")
     ap.add_argument("--record", metavar="FILE", help="write annotated video (.mp4)")
     ap.add_argument("--record-raw", metavar="FILE", help="write the raw feed without overlays (.mp4)")
-    ap.add_argument("--events", metavar="FILE", help="append detections as JSON lines")
+    ap.add_argument("--events", metavar="FILE", help="append events as JSON lines")
+    ap.add_argument("--events-mode", choices=["tracks", "all"], default="tracks",
+                    help="tracks = one 'appear' and one 'leave' line per object; all = every detection")
+    ap.add_argument("--no-track", action="store_true", help="disable object IDs and unique counting")
+    ap.add_argument("--track-age", type=int, default=15,
+                    help="frames an object may be missing before its track closes")
     ap.add_argument("--reconnect", type=float, default=2.0, help="seconds between reconnect attempts")
     ap.add_argument("--max-frames", type=int, default=0, help="stop after N processed frames")
     return ap.parse_args()
@@ -388,7 +508,20 @@ def main():
     events = open(a.events, "a") if a.events else None
     writer = raw_writer = None
 
-    last_seq, n, dets = 0, 0, []
+    tracker = None if a.no_track else Tracker(max_age=a.track_age * max(1, a.every))
+    src_fps = reader.fps if is_file and reader.fps else 30
+
+    def log(obj):
+        if events:
+            events.write(json.dumps(obj) + "\n")
+
+    def log_track(kind, t):
+        x, y, w, h = (int(v) for v in t.box)
+        log({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": kind, "id": t.id,
+             "class": labels[t.cls], "frame": n, "first_frame": t.first, "last_frame": t.last,
+             "best_conf": round(float(t.best), 3), "bbox": [x, y, w, h]})
+
+    last_seq, n, dets, ids = 0, 0, [], None
     fps, infer_ms, t_prev = 0.0, 0.0, time.time()
     try:
         while reader.alive or reader.seq > last_seq:
@@ -404,35 +537,47 @@ def main():
             if a.record_raw:
                 if raw_writer is None:
                     h, w = frame.shape[:2]
-                    raw_writer = cv2.VideoWriter(a.record_raw, cv2.VideoWriter_fourcc(*"mp4v"), 30, (w, h))
+                    raw_writer = cv2.VideoWriter(a.record_raw, cv2.VideoWriter_fourcc(*"mp4v"), src_fps, (w, h))
                 raw_writer.write(frame)
 
             ok, reason = (True, "") if a.no_signal_check else signal_quality(frame, a.static_threshold)
             if not ok:
-                dets = []
+                dets, ids = [], None
             elif n % max(1, a.every) == 0 or n == 1:
                 t0 = time.perf_counter()
-                dets = model.detect(frame, a.conf, allowed)
+                raw = model.detect(frame, a.conf, allowed)
                 infer_ms = 0.8 * infer_ms + 0.2 * (time.perf_counter() - t0) * 1000 if infer_ms else \
                     (time.perf_counter() - t0) * 1000
-                if events and dets:
+                if a.events_mode == "all" and raw:
                     ts = time.strftime("%Y-%m-%dT%H:%M:%S")
-                    for x, y, w, h, ci, c in dets:
-                        events.write(json.dumps({"ts": ts, "frame": n, "class": labels[ci],
-                                                 "conf": round(c, 3), "bbox": [x, y, w, h]}) + "\n")
+                    for x, y, w, h, ci, c in raw:
+                        log({"ts": ts, "frame": n, "class": labels[ci], "conf": round(c, 3),
+                             "bbox": [x, y, w, h]})
+                if tracker:
+                    visible, new, closed = tracker.update(raw, n)
+                    dets = [(*(int(v) for v in t.box), t.cls, t.conf) for t in visible]
+                    ids = [t.id if t.confirmed else 0 for t in visible]
+                    if a.events_mode == "tracks":
+                        for t in new:
+                            log_track("appear", t)
+                        for t in closed:
+                            log_track("leave", t)
+                else:
+                    dets, ids = raw, None
 
             now = time.time()
             inst = 1 / max(1e-6, now - t_prev)
             fps = 0.9 * fps + 0.1 * inst if fps else inst
             t_prev = now
 
-            draw_detections(frame, dets, labels)
-            draw_hud(frame, fps, infer_ms, len(dets), ok, reason)
+            draw_detections(frame, dets, labels, ids)
+            draw_hud(frame, fps, infer_ms, len(dets), ok, reason,
+                     tracker.totals if tracker else None, labels)
 
             if a.record:
                 if writer is None:
                     h, w = frame.shape[:2]
-                    writer = cv2.VideoWriter(a.record, cv2.VideoWriter_fourcc(*"mp4v"), 30, (w, h))
+                    writer = cv2.VideoWriter(a.record, cv2.VideoWriter_fourcc(*"mp4v"), src_fps, (w, h))
                 writer.write(frame)
             if server:
                 server.publish(frame)
@@ -449,6 +594,14 @@ def main():
         for w in (writer, raw_writer):
             if w:
                 w.release()
+        if tracker:
+            if a.events_mode == "tracks":
+                for t in tracker.close_all():
+                    log_track("leave", t)
+            if tracker.totals:
+                summary = ", ".join(f"{labels[c]} {k}" for c, k in
+                                    sorted(tracker.totals.items(), key=lambda kv: -kv[1]))
+                print(f"Unique objects: {summary}")
         if events:
             events.close()
         if server:

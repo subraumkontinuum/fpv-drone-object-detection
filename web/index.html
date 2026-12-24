@@ -100,9 +100,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
         <div><b id="sobj">0</b><small>objects</small></div>
         <div><b id="ssig">–</b><small>signal</small></div>
       </div>
+      <p class="note">Unique objects since start (each object counted once):</p>
       <div id="counts"></div>
       <div id="log"></div>
-      <div class="row" style="margin-top:8px"><button id="clr">Clear log</button></div>
+      <div class="row" style="margin-top:8px"><button id="clr">Reset counts &amp; log</button></div>
     </fieldset>
   </aside>
 </main>
@@ -203,7 +204,7 @@ async function loadModel(buf) {
       }
       if (!buf) throw new Error(`${S.model} not found – ${S.model === 'visdrone.onnx' ? 'run get_visdrone_model.py' : 'run download_model.py'} or pick the file under Model.`);
     }
-    readMeta(buf);
+    readMeta(buf); resetTracks();
     session = await ort.InferenceSession.create(buf, {executionProviders: eps, graphOptimizationLevel: 'all'});
     msg(eps[0] === 'webgpu' ? 'Model ready (WebGPU).' : 'Model ready (WASM on CPU' + (S.ep === 'webgpu' ? ', no WebGPU available' : '') + ').'); setStatus();
   } catch (e) { session = null; msg(e.message); setStatus(); }
@@ -288,6 +289,34 @@ function nms(boxes, thr) {
   return keep;
 }
 
+// ---------- tracking: one ID per object, so a car seen for 3 s counts once
+const TR = {tracks: [], next: 1, totals: {}, step: 0, maxAge: 15, minHits: 3};
+function track(raw) {
+  const step = ++TR.step, fresh = [], closed = [];
+  const pairs = [];
+  TR.tracks.forEach((t, ti) => {
+    const m = t.missed + 1, pb = {x: t.x + t.vx * m, y: t.y + t.vy * m, w: t.w, h: t.h};
+    raw.forEach((d, di) => { if (d.c === t.c) { const v = iou(pb, d); if (v >= .3) pairs.push([v, ti, di]); } });
+  });
+  pairs.sort((a, b) => b[0] - a[0]);
+  const ut = new Set(), ud = new Set();
+  for (const [, ti, di] of pairs) {
+    if (ut.has(ti) || ud.has(di)) continue;
+    ut.add(ti); ud.add(di);
+    const t = TR.tracks[ti], d = raw[di], k = Math.max(1, step - t.last);
+    t.vx = .6 * t.vx + .4 * (d.x - t.x) / k; t.vy = .6 * t.vy + .4 * (d.y - t.y) / k;
+    Object.assign(t, {x: d.x, y: d.y, w: d.w, h: d.h, p: d.p, best: Math.max(t.best, d.p), hits: t.hits + 1, missed: 0, last: step});
+    if (!t.ok && t.hits >= TR.minHits) { t.ok = true; fresh.push(t); }
+  }
+  TR.tracks.forEach(t => { if (t.last !== step) t.missed++; });
+  raw.forEach((d, di) => { if (!ud.has(di)) TR.tracks.push({...d, id: TR.next++, vx: 0, vy: 0, best: d.p, hits: 1, missed: 0, first: step, last: step, ok: false}); });
+  TR.tracks = TR.tracks.filter(t => { if (t.missed > TR.maxAge) { if (t.ok) closed.push(t); return false; } return true; });
+  for (const t of fresh) TR.totals[LABELS[t.c]] = (TR.totals[LABELS[t.c]] || 0) + 1;
+  // every current detection is drawn; confirmed ones carry their ID
+  return {visible: TR.tracks.filter(t => t.missed === 0).map(t => ({...t, id: t.ok ? t.id : 0})), fresh, closed};
+}
+function resetTracks() { TR.tracks = []; TR.totals = {}; TR.next = 1; }
+
 // ---------- drawing
 let colors = LABELS.map((_, i) => `hsl(${(i * 47) % 360} 90% 60%)`);
 function draw() {
@@ -298,7 +327,7 @@ function draw() {
   if (S.boxes) for (const d of dets) {
     ctx.strokeStyle = colors[d.c]; ctx.lineWidth = 2;
     ctx.strokeRect(d.x * k, d.y * k, d.w * k, d.h * k);
-    const t = `${LABELS[d.c]} ${d.p.toFixed(2)}`;
+    const t = d.id ? `${LABELS[d.c]} #${d.id}` : `${LABELS[d.c]} ${d.p.toFixed(2)}`;
     ctx.font = '13px system-ui'; const tw = ctx.measureText(t).width + 8;
     ctx.fillStyle = colors[d.c]; ctx.fillRect(d.x * k, Math.max(0, d.y * k - 18), tw, 18);
     ctx.fillStyle = '#000'; ctx.fillText(t, d.x * k + 4, Math.max(13, d.y * k - 5));
@@ -329,19 +358,20 @@ function loop() {
   if (!signalOk || !S.det) dets = [];
   else if (session && !busy && frameNo % S.every === 0) {
     busy = true;
-    detect().then(r => { dets = r; logDets(r); }).catch(e => msg('Inference error: ' + e.message)).finally(() => busy = false);
+    detect().then(r => { const tr = track(r); dets = tr.visible; logDets(tr.fresh, tr.closed); }).catch(e => msg('Inference error: ' + e.message)).finally(() => busy = false);
   }
   draw();
   if (frameNo % 10 === 0) updateStats();
 }
 
-function logDets(r) {
-  if (!r.length) return;
-  const ts = new Date().toISOString();
-  for (const d of r) events.push({ts, class: LABELS[d.c], conf: +d.p.toFixed(3), bbox: [d.x, d.y, d.w, d.h].map(Math.round)});
+function logDets(fresh, closed) {
+  const ts = new Date().toISOString(), now = new Date().toLocaleTimeString();
+  const ev = (kind, t) => ({ts, event: kind, id: t.id, class: LABELS[t.c], best_conf: +t.best.toFixed(3), bbox: [t.x, t.y, t.w, t.h].map(Math.round)});
+  for (const t of fresh) events.push(ev('appear', t));
+  for (const t of closed) events.push(ev('leave', t));
   if (events.length > 20000) events.splice(0, events.length - 20000);
-  const now = new Date().toLocaleTimeString();
-  const lines = r.map(d => `${now} ${LABELS[d.c].padEnd(14)} ${d.p.toFixed(2)}`);
+  if (!fresh.length) return;
+  const lines = fresh.map(t => `${now} ${(LABELS[t.c] + ' #' + t.id).padEnd(18)} ${t.best.toFixed(2)}`);
   const log = $('log'); log.textContent = (lines.join('\n') + '\n' + log.textContent).slice(0, 4000);
 }
 function updateStats() {
@@ -350,8 +380,7 @@ function updateStats() {
   $('sobj').textContent = dets.length;
   $('ssig').textContent = signalOk ? 'ok' : 'lost';
   $('ssig').style.color = signalOk ? 'var(--ok)' : 'var(--bad)';
-  const counts = {}; for (const d of dets) counts[LABELS[d.c]] = (counts[LABELS[d.c]] || 0) + 1;
-  $('counts').innerHTML = Object.entries(counts).map(([k, v]) => `<span>${k} ${v}</span>`).join('');
+  $('counts').innerHTML = Object.entries(TR.totals).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span>${k.replace(/[<>&]/g, '')} ${v}</span>`).join('');
   setStatus();
 }
 function setStatus() {
@@ -378,7 +407,7 @@ $('rec').addEventListener('click', () => {
 });
 $('snap').addEventListener('click', () => view.toBlob(b => download(b, `fpv-${stamp()}.png`)));
 $('evdl').addEventListener('click', () => download(new Blob([events.map(e => JSON.stringify(e)).join('\n') + '\n'], {type: 'application/x-ndjson'}), `events-${stamp()}.jsonl`));
-$('clr').addEventListener('click', () => { events = []; $('log').textContent = ''; });
+$('clr').addEventListener('click', () => { events = []; resetTracks(); $('log').textContent = ''; updateStats(); });
 $('full').addEventListener('click', () => { const st = document.querySelector('.stage'); (document.fullscreenElement ? document.exitFullscreen() : st.requestFullscreen()).catch(() => {}); });
 
 $('find').addEventListener('click', findCams);

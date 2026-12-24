@@ -144,6 +144,17 @@ and pedestrians the COCO model misses from above:
 
 Footage: "Royalty-Free 4K Drone Footage | City Traffic | No Copyright".
 
+## Object tracking
+
+Every detection is matched to the objects of the previous frames (IoU with motion prediction).
+Each object gets an ID (`car #24`), and the HUD shows how many **unique** objects of each class
+have been seen, so a car that stays in view for three seconds counts once, not 90 times.
+On the city example the event log shrank from about 3,000 lines to 72 for the first 200 frames.
+
+An object needs 3 detections in a row before it gets an ID; until then it is drawn with its
+confidence. Tracking works best at 5+ detections per second; on very slow hardware objects
+move too far between detections and get new IDs.
+
 ## Aerial model (VisDrone)
 
 The default `yolo11n.onnx` is trained on COCO (everyday photos, objects seen from the side).
@@ -184,7 +195,10 @@ Weights derive from Ultralytics YOLO (AGPL-3.0); the VisDrone dataset is for aca
 | `--no-window` | headless |
 | `--record FILE` | annotated video |
 | `--record-raw FILE` | raw video without overlays |
-| `--events FILE` | detections as JSON lines (`ts`, `frame`, `class`, `conf`, `bbox`) |
+| `--events FILE` | event log as JSON lines: one `appear` and one `leave` line per object (`id`, `class`, `best_conf`, `bbox`, frames) |
+| `--events-mode all` | log every single detection instead (`ts`, `frame`, `class`, `conf`, `bbox`) |
+| `--no-track` | no object IDs, no unique counting |
+| `--track-age N` | frames an object may be missing before it counts as gone (default 15) |
 | `--reconnect S` | seconds between reconnect attempts after the receiver drops (default 2) |
 | `--max-frames N` | stop after N frames |
 
