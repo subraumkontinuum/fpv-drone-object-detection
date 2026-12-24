@@ -20,12 +20,36 @@ HGLRC L2 camera -> Velox F7 SE (OSD) -> TBS Unify Pro32 --5.8 GHz--> Skydroid OT
                                                -> window | browser (MJPEG) | .mp4 | JSON lines
 ```
 
-Two ways to get the feed to the PC:
+Three ways to use it:
 
 | Path | Chain | When to use |
 |---|---|---|
-| **A: direct USB** (default) | receiver → USB-C → laptop | lowest latency, laptop in the field |
+| **Browser app** | receiver → USB-C → laptop → Chrome/Edge | no install, all settings in the browser |
+| **A: Python, direct USB** | receiver → USB-C → laptop → `fpv_detect.py` | headless, scripting, MJPEG stream to other devices |
 | **B: phone relay** | receiver → USB-C OTG → Android phone → WiFi (RTSP or RTMP) → PC | PC stays at home or in the car, phone is the ground station |
+
+## Browser app
+
+![Browser ground station](docs/web-ui.png)
+
+`web/index.html` is a complete ground station that runs in Chrome or Edge: the receiver is opened as a camera (WebRTC) and YOLO11n runs in the page with ONNX Runtime Web (WebGPU, falls back to WASM on the CPU). Nothing is uploaded.
+
+```bash
+python download_model.py           # once, puts yolo11n.onnx in the repo root
+python -m http.server 8000         # from the repo root
+# open http://localhost:8000/web/
+```
+
+Camera access needs `http://localhost` or `https`, so open the page through the local server, not as a file.
+
+In the page:
+
+1. **Find** lists the cameras (allow camera access); the receiver is picked automatically if its name gives it away.
+2. **Start** opens the feed and loads the model (or pick `yolo11n.onnx` under Model).
+3. Adjust live: confidence, detect every N frames, class filter, no-signal check and threshold, brightness and contrast, boxes and stats overlay.
+4. **Record** saves the annotated view as WebM, **Snapshot** a PNG, **Events** the detections as JSON lines.
+
+Settings are remembered in the browser. Tested in headless Chrome with a recorded feed: ~370 ms per frame on WASM with one thread; WebGPU on a laptop GPU is much faster.
 
 ## What is new compared with the RTMP project
 
@@ -41,7 +65,7 @@ Two ways to get the feed to the PC:
 | GPU providers picked up automatically (CUDA, DirectML) if installed | faster inference without code changes |
 | Fixed COCO labels (`knife`, `scissors`) | the RTMP repo's `labels.txt` has two renamed entries |
 
-## Setup
+## Python setup
 
 ```bash
 python -m venv .venv
@@ -136,6 +160,7 @@ YOLO11n at 640×640 input took about 65 ms per frame on a 2-core cloud CPU durin
 
 ```
 fpv-uvc-object-detection/
+├── web/index.html       # browser ground station (WebRTC + ONNX Runtime Web)
 ├── fpv_detect.py        # capture, signal check, YOLO11n, display/stream/record/log
 ├── download_model.py    # fetches yolo11n.onnx
 ├── labels.txt           # COCO 80 class names
@@ -147,4 +172,4 @@ fpv-uvc-object-detection/
 
 ## License
 
-[MIT](LICENSE)
+Code: [MIT](LICENSE). The YOLO11n weights are not included; they come from Ultralytics under AGPL-3.0, so check their terms before using them commercially.

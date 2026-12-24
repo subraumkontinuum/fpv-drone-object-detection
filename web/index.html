@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FPV ground station</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0d10;--panel:#14181d;--line:#262c34;--ink:#e8ecf1;--mute:#8d97a5;--acc:#ff6a1a;--ok:#3ddc84;--bad:#ff4d4d}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow-x:clip}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line)}
+header h1{font-size:17px;margin:0;font-weight:600}
+header .dot{width:10px;height:10px;border-radius:50%;background:var(--mute)}
+header .dot.live{background:var(--ok)}header .dot.lost{background:var(--bad)}
+header .st{color:var(--mute);margin-left:auto;font-variant-numeric:tabular-nums}
+main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:0;min-height:calc(100vh - 45px)}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.stage{position:relative;background:#000;display:flex;align-items:center;justify-content:center}
+.stage canvas{width:100%;height:auto;max-height:calc(100vh - 45px);object-fit:contain;display:block}
+.stage .hint{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--mute);text-align:center;padding:20px}
+aside{background:var(--panel);border-left:1px solid var(--line);padding:12px 14px;overflow-y:auto;max-height:calc(100vh - 45px)}
+@media(max-width:900px){aside{max-height:none;border-left:0;border-top:1px solid var(--line)}}
+fieldset{border:0;border-top:1px solid var(--line);margin:0;padding:12px 0}
+legend{color:var(--mute);font-size:12px;padding:0 0 4px}
+label{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:6px 0}
+label span.v{color:var(--mute);font-variant-numeric:tabular-nums;min-width:3ch;text-align:right}
+select,input[type=text],input[type=number]{background:#0e1115;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:7px 8px;font:inherit;font-size:16px;width:100%}
+input[type=range]{width:100%;accent-color:var(--acc)}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
+button{background:#1d232b;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:9px 12px;font:inherit;min-height:40px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#111;font-weight:600}
+button.rec{background:var(--bad);border-color:var(--bad);color:#fff}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;text-align:center}
+.stats div{background:#0e1115;border-radius:6px;padding:6px 2px}
+.stats b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+.stats small{color:var(--mute);font-size:11px}
+#counts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+#counts span{background:#0e1115;border:1px solid var(--line);border-radius:12px;padding:2px 9px;font-size:13px}
+#log{font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--mute);max-height:160px;overflow:auto;background:#0e1115;border-radius:6px;padding:6px;margin-top:8px;white-space:pre}
+.note{color:var(--mute);font-size:12px}
+#msg{color:var(--acc);font-size:13px;min-height:1em}
+</style>
+</head>
+<body>
+<header>
+  <i class="dot" id="dot"></i>
+  <h1>FPV ground station</h1>
+  <span class="st" id="status">camera off · model not loaded</span>
+</header>
+<main>
+  <section class="stage">
+    <canvas id="view" width="720" height="480"></canvas>
+    <div class="hint" id="hint">
+      <div>Plug in the 5.8 GHz USB-C receiver, choose it on the right and press <b>Start</b>.</div>
+      <div class="note">Runs fully in the browser: camera via WebRTC, YOLO11n via ONNX Runtime Web (WebGPU or WASM).</div>
+    </div>
+  </section>
+  <aside>
+    <div id="msg"></div>
+    <fieldset><legend>Receiver</legend>
+      <label>Device <select id="cam"><option value="">– press Find –</option></select></label>
+      <label>Resolution <select id="res"><option value="720x480">720 × 480 (NTSC)</option><option value="720x576">720 × 576 (PAL)</option><option value="640x480">640 × 480</option><option value="">device default</option></select></label>
+      <div class="row"><button id="find">Find</button><button id="start" class="pri">Start</button><button id="stop">Stop</button></div>
+    </fieldset>
+    <fieldset><legend>Model</legend>
+      <label>Engine <select id="ep"><option value="webgpu">WebGPU (fast)</option><option value="wasm">WASM (CPU)</option></select></label>
+      <label>Model file <input type="file" id="mfile" accept=".onnx"></label>
+      <div class="row"><button id="mload">Load yolo11n.onnx</button></div>
+      <p class="note">Loads <code>yolo11n.onnx</code> next to this page, or pick the file above.</p>
+    </fieldset>
+    <fieldset><legend>Detection</legend>
+      <label>On <input type="checkbox" id="det" checked></label>
+      <label>Confidence <span class="v" id="confv">0.45</span></label><input type="range" id="conf" min="0.1" max="0.9" step="0.05" value="0.45">
+      <label>Detect every N frames <span class="v" id="everyv">1</span></label><input type="range" id="every" min="1" max="6" step="1" value="1">
+      <label>Only classes <input type="text" id="classes" placeholder="e.g. person, car" list="classlist"></label>
+      <datalist id="classlist"></datalist>
+      <label>No-signal check <input type="checkbox" id="sig" checked></label>
+      <label>Static threshold <span class="v" id="thrv">0.85</span></label><input type="range" id="thr" min="0.5" max="0.98" step="0.01" value="0.85">
+    </fieldset>
+    <fieldset><legend>Display</legend>
+      <label>Boxes and labels <input type="checkbox" id="boxes" checked></label>
+      <label>Stats overlay <input type="checkbox" id="hud" checked></label>
+      <label>Brightness <span class="v" id="brv">100</span></label><input type="range" id="br" min="50" max="200" step="5" value="100">
+      <label>Contrast <span class="v" id="ctv">100</span></label><input type="range" id="ct" min="50" max="200" step="5" value="100">
+      <div class="row"><button id="full">Fullscreen</button><button id="snap">Snapshot</button></div>
+    </fieldset>
+    <fieldset><legend>Recording</legend>
+      <div class="row"><button id="rec">Record</button><button id="evdl">Events (JSONL)</button></div>
+      <p class="note">Records the annotated view as WebM.</p>
+    </fieldset>
+    <fieldset><legend>Live</legend>
+      <div class="stats">
+        <div><b id="sfps">0</b><small>fps</small></div>
+        <div><b id="sms">–</b><small>infer ms</small></div>
+        <div><b id="sobj">0</b><small>objects</small></div>
+        <div><b id="ssig">–</b><small>signal</small></div>
+      </div>
+      <div id="counts"></div>
+      <div id="log"></div>
+      <div class="row" style="margin-top:8px"><button id="clr">Clear log</button></div>
+    </fieldset>
+  </aside>
+</main>
+<video id="vid" playsinline muted hidden></video>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script>
+{
+const LABELS = ['person','bicycle','car','motorbike','aeroplane','bus','train','truck','boat','traffic light','fire hydrant','stop sign','parking meter','bench','bird','cat','dog','horse','sheep','cow','elephant','bear','zebra','giraffe','backpack','umbrella','handbag','tie','suitcase','frisbee','skis','snowboard','sports ball','kite','baseball bat','baseball glove','skateboard','surfboard','tennis racket','bottle','wine glass','cup','fork','knife','spoon','bowl','banana','apple','sandwich','orange','broccoli','carrot','hot dog','pizza','donut','cake','chair','sofa','pottedplant','bed','diningtable','toilet','tvmonitor','laptop','mouse','remote','keyboard','cell phone','microwave','oven','toaster','sink','refrigerator','book','clock','vase','scissors','teddy bear','hair drier','toothbrush'];
+const SIZE = 640;
+const $ = id => document.getElementById(id);
+const view = $('view'), ctx = view.getContext('2d'), vid = $('vid');
+const pre = document.createElement('canvas'); pre.width = pre.height = SIZE;
+const pctx = pre.getContext('2d', {willReadFrequently: true});
+const sig = document.createElement('canvas'); sig.width = 160; sig.height = 120;
+const sctx = sig.getContext('2d', {willReadFrequently: true});
+
+let stream = null, session = null, busy = false, dets = [], frameNo = 0, signalOk = true, signalWhy = '';
+let fps = 0, lastT = performance.now(), inferMs = 0, rec = null, chunks = [], events = [];
+const S = {conf: .45, every: 1, det: true, sig: true, thr: .85, boxes: true, hud: true, br: 100, ct: 100, classes: '', ep: 'webgpu', res: '720x480', cam: ''};
+
+// ---------- settings (remembered per browser)
+try { Object.assign(S, JSON.parse(localStorage.getItem('fpvgs') || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem('fpvgs', JSON.stringify(S)); } catch (e) {} };
+const msg = t => $('msg').textContent = t;
+$('classlist').innerHTML = LABELS.map(l => `<option value="${l}">`).join('');
+
+function bindRange(id, key, fmt) {
+  const el = $(id), out = $(id + 'v');
+  el.value = S[key]; out.textContent = fmt(S[key]);
+  el.addEventListener('input', () => { S[key] = +el.value; out.textContent = fmt(S[key]); save(); });
+}
+function bindCheck(id, key) { const el = $(id); el.checked = S[key]; el.addEventListener('change', () => { S[key] = el.checked; save(); }); }
+bindRange('conf', 'conf', v => v.toFixed(2));
+bindRange('every', 'every', v => v);
+bindRange('thr', 'thr', v => v.toFixed(2));
+bindRange('br', 'br', v => v);
+bindRange('ct', 'ct', v => v);
+['det', 'sig', 'boxes', 'hud'].forEach(k => bindCheck(k, k));
+$('classes').value = S.classes;
+$('classes').addEventListener('input', e => { S.classes = e.target.value; save(); });
+$('ep').value = S.ep; $('ep').addEventListener('change', e => { S.ep = e.target.value; save(); session = null; msg('Engine changed: load the model again.'); });
+$('res').value = S.res; $('res').addEventListener('change', e => { S.res = e.target.value; save(); });
+
+function allowed() {
+  const names = S.classes.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  if (!names.length) return null;
+  return new Set(names.map(n => LABELS.indexOf(n)).filter(i => i >= 0));
+}
+
+// ---------- camera
+async function findCams() {
+  try {
+    const tmp = await navigator.mediaDevices.getUserMedia({video: true});
+    tmp.getTracks().forEach(t => t.stop());
+  } catch (e) { msg('Camera permission denied or no camera: ' + e.message); return; }
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  $('cam').innerHTML = devs.map((d, i) => `<option value="${d.deviceId}">${(d.label || 'Camera ' + i).replace(/[<>&]/g, '')}</option>`).join('');
+  const guess = devs.find(d => /skydroid|uvc|5\.8|fpv|usb video|usb2\.0 pc|av to usb/i.test(d.label));
+  $('cam').value = devs.some(d => d.deviceId === S.cam) ? S.cam : (guess ? guess.deviceId : (devs[1] || devs[0] || {}).deviceId || '');
+  msg(devs.length ? `${devs.length} camera(s) found.` : 'No camera found.');
+}
+$('cam').addEventListener('change', e => { S.cam = e.target.value; save(); });
+
+async function start() {
+  stop();
+  const [w, h] = S.res ? S.res.split('x').map(Number) : [0, 0];
+  const c = {deviceId: S.cam || $('cam').value ? {exact: S.cam || $('cam').value} : undefined};
+  if (w) { c.width = {ideal: w}; c.height = {ideal: h}; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video: c, audio: false});
+  } catch (e) { msg('Could not open the receiver: ' + e.message); return; }
+  vid.srcObject = stream; await vid.play();
+  view.width = vid.videoWidth || 720; view.height = vid.videoHeight || 480;
+  $('hint').hidden = true;
+  stream.getVideoTracks()[0].addEventListener('ended', () => { msg('Receiver disconnected.'); setStatus(); });
+  msg(''); setStatus();
+  if (!session) loadModel();
+}
+function stop() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; setStatus();
+}
+
+// ---------- model
+async function loadModel(buf) {
+  try {
+    msg('Loading model ...');
+    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+    let eps = ['wasm'];
+    if (S.ep === 'webgpu' && navigator.gpu) {
+      try { if (await navigator.gpu.requestAdapter()) eps = ['webgpu', 'wasm']; } catch (e) {}
+    }
+    if (!buf) {
+      for (const url of ['yolo11n.onnx', '../yolo11n.onnx']) {
+        const r = await fetch(url).catch(() => null);
+        if (r && r.ok) { buf = await r.arrayBuffer(); break; }
+      }
+      if (!buf) throw new Error('yolo11n.onnx not found next to the page – pick the file under Model.');
+    }
+    session = await ort.InferenceSession.create(buf, {executionProviders: eps, graphOptimizationLevel: 'all'});
+    msg(eps[0] === 'webgpu' ? 'Model ready (WebGPU).' : 'Model ready (WASM on CPU' + (S.ep === 'webgpu' ? ', no WebGPU available' : '') + ').'); setStatus();
+  } catch (e) { session = null; msg(e.message); setStatus(); }
+}
+$('mload').addEventListener('click', () => loadModel());
+$('mfile').addEventListener('change', async e => { const f = e.target.files[0]; if (f) loadModel(await f.arrayBuffer()); });
+
+// ---------- analog signal check (flat screen or static)
+function checkSignal() {
+  sctx.drawImage(vid, 0, 0, 160, 120);
+  const d = sctx.getImageData(0, 0, 160, 120).data;
+  const g = new Float32Array(160 * 120);
+  let sum = 0;
+  for (let i = 0; i < g.length; i++) { g[i] = .299 * d[i * 4] + .587 * d[i * 4 + 1] + .114 * d[i * 4 + 2]; sum += g[i]; }
+  const mean = sum / g.length;
+  let v = 0; for (const x of g) v += (x - mean) ** 2;
+  if (Math.sqrt(v / g.length) < 6) return [false, 'flat image'];
+  // neighbour correlation on the centre at full resolution (skips OSD at the edges)
+  const cw = Math.floor(vid.videoWidth / 2), ch = Math.floor(vid.videoHeight / 2);
+  const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+  const cc = c.getContext('2d', {willReadFrequently: true});
+  cc.drawImage(vid, cw / 2, ch / 2, cw, ch, 0, 0, cw, ch);
+  const p = cc.getImageData(0, 0, cw, ch).data;
+  let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, n = 0;
+  for (let y = 0; y < ch; y += 2) for (let x = 0; x < cw - 1; x += 2) {
+    const i = (y * cw + x) * 4, a = p[i + 1], b = p[i + 5];
+    sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b; n++;
+  }
+  const cov = sab / n - (sa / n) * (sb / n), va = saa / n - (sa / n) ** 2, vb = sbb / n - (sb / n) ** 2;
+  const corr = cov / Math.max(1e-6, Math.sqrt(va * vb));
+  return corr < S.thr ? [false, 'static'] : [true, ''];
+}
+
+// ---------- YOLO11n
+async function detect() {
+  const iw = vid.videoWidth, ih = vid.videoHeight;
+  const s = Math.min(SIZE / iw, SIZE / ih), nw = Math.round(iw * s), nh = Math.round(ih * s);
+  const dx = (SIZE - nw) >> 1, dy = (SIZE - nh) >> 1;
+  pctx.fillStyle = 'rgb(114,114,114)'; pctx.fillRect(0, 0, SIZE, SIZE);
+  pctx.drawImage(vid, dx, dy, nw, nh);
+  const px = pctx.getImageData(0, 0, SIZE, SIZE).data, A = SIZE * SIZE;
+  const input = new Float32Array(3 * A);
+  for (let i = 0; i < A; i++) { input[i] = px[i * 4] / 255; input[A + i] = px[i * 4 + 1] / 255; input[2 * A + i] = px[i * 4 + 2] / 255; }
+  const t0 = performance.now();
+  const out = await session.run({[session.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, SIZE, SIZE])});
+  inferMs = inferMs ? .8 * inferMs + .2 * (performance.now() - t0) : performance.now() - t0;
+  const o = out[session.outputNames[0]], data = o.data, N = o.dims[2], C = o.dims[1] - 4;
+  const ok = allowed(), cand = [];
+  for (let j = 0; j < N; j++) {
+    let best = 0, ci = -1;
+    for (let k = 0; k < C; k++) { const sc = data[(4 + k) * N + j]; if (sc > best) { best = sc; ci = k; } }
+    if (best < S.conf || (ok && !ok.has(ci))) continue;
+    const cx = data[j], cy = data[N + j], w = data[2 * N + j], h = data[3 * N + j];
+    cand.push({x: (cx - w / 2 - dx) / s, y: (cy - h / 2 - dy) / s, w: w / s, h: h / s, c: ci, p: best});
+  }
+  return nms(cand, .45);
+}
+function iou(a, b) {
+  const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y), x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  return inter / (a.w * a.h + b.w * b.h - inter);
+}
+function nms(boxes, thr) {
+  boxes.sort((a, b) => b.p - a.p);
+  const keep = [];
+  for (const b of boxes) if (!keep.some(k => k.c === b.c && iou(k, b) > thr)) keep.push(b);
+  return keep;
+}
+
+// ---------- drawing
+const colors = LABELS.map((_, i) => `hsl(${(i * 47) % 360} 90% 60%)`);
+function draw() {
+  ctx.filter = `brightness(${S.br}%) contrast(${S.ct}%)`;
+  ctx.drawImage(vid, 0, 0, view.width, view.height);
+  ctx.filter = 'none';
+  const k = view.width / vid.videoWidth;
+  if (S.boxes) for (const d of dets) {
+    ctx.strokeStyle = colors[d.c]; ctx.lineWidth = 2;
+    ctx.strokeRect(d.x * k, d.y * k, d.w * k, d.h * k);
+    const t = `${LABELS[d.c]} ${d.p.toFixed(2)}`;
+    ctx.font = '13px system-ui'; const tw = ctx.measureText(t).width + 8;
+    ctx.fillStyle = colors[d.c]; ctx.fillRect(d.x * k, Math.max(0, d.y * k - 18), tw, 18);
+    ctx.fillStyle = '#000'; ctx.fillText(t, d.x * k + 4, Math.max(13, d.y * k - 5));
+  }
+  if (!signalOk) {
+    ctx.font = 'bold 28px system-ui'; ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+    ctx.lineWidth = 6; ctx.strokeStyle = '#000'; ctx.strokeText(`NO SIGNAL (${signalWhy})`, view.width / 2, view.height / 2);
+    ctx.fillStyle = '#ff4d4d'; ctx.fillText(`NO SIGNAL (${signalWhy})`, view.width / 2, view.height / 2);
+    ctx.textAlign = 'start';
+  }
+  if (S.hud) {
+    const t = `${fps.toFixed(1)} fps | ${session ? inferMs.toFixed(0) + ' ms' : 'no model'} | ${dets.length} obj`;
+    ctx.font = '13px ui-monospace,monospace';
+    ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText(t, 10, view.height - 12);
+    ctx.fillStyle = '#fff'; ctx.fillText(t, 10, view.height - 12);
+  }
+}
+
+// ---------- loop
+function loop() {
+  requestAnimationFrame(loop);
+  if (!stream || vid.readyState < 2) return;
+  const now = performance.now();
+  fps = fps ? .9 * fps + .1 * (1000 / Math.max(1, now - lastT)) : 1000 / Math.max(1, now - lastT);
+  lastT = now; frameNo++;
+  if (S.sig && frameNo % 5 === 0) [signalOk, signalWhy] = checkSignal();
+  if (!S.sig) signalOk = true;
+  if (!signalOk || !S.det) dets = [];
+  else if (session && !busy && frameNo % S.every === 0) {
+    busy = true;
+    detect().then(r => { dets = r; logDets(r); }).catch(e => msg('Inference error: ' + e.message)).finally(() => busy = false);
+  }
+  draw();
+  if (frameNo % 10 === 0) updateStats();
+}
+
+function logDets(r) {
+  if (!r.length) return;
+  const ts = new Date().toISOString();
+  for (const d of r) events.push({ts, class: LABELS[d.c], conf: +d.p.toFixed(3), bbox: [d.x, d.y, d.w, d.h].map(Math.round)});
+  if (events.length > 20000) events.splice(0, events.length - 20000);
+  const now = new Date().toLocaleTimeString();
+  const lines = r.map(d => `${now} ${LABELS[d.c].padEnd(14)} ${d.p.toFixed(2)}`);
+  const log = $('log'); log.textContent = (lines.join('\n') + '\n' + log.textContent).slice(0, 4000);
+}
+function updateStats() {
+  $('sfps').textContent = fps.toFixed(0);
+  $('sms').textContent = session ? inferMs.toFixed(0) : '–';
+  $('sobj').textContent = dets.length;
+  $('ssig').textContent = signalOk ? 'ok' : 'lost';
+  $('ssig').style.color = signalOk ? 'var(--ok)' : 'var(--bad)';
+  const counts = {}; for (const d of dets) counts[LABELS[d.c]] = (counts[LABELS[d.c]] || 0) + 1;
+  $('counts').innerHTML = Object.entries(counts).map(([k, v]) => `<span>${k} ${v}</span>`).join('');
+  setStatus();
+}
+function setStatus() {
+  const live = !!stream;
+  $('dot').className = 'dot ' + (live ? (signalOk ? 'live' : 'lost') : '');
+  $('status').textContent = `${live ? `${vid.videoWidth}×${vid.videoHeight}` : 'camera off'} · ${session ? 'model ready' : 'model not loaded'}${rec ? ' · REC' : ''}`;
+}
+
+// ---------- recording, snapshot, export
+function download(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+$('rec').addEventListener('click', () => {
+  if (rec) { rec.stop(); return; }
+  if (!stream) { msg('Start the receiver first.'); return; }
+  chunks = [];
+  const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+  rec = new MediaRecorder(view.captureStream(30), {mimeType: type, videoBitsPerSecond: 4e6});
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  rec.onstop = () => { download(new Blob(chunks, {type: 'video/webm'}), `fpv-${stamp()}.webm`); rec = null; $('rec').className = ''; $('rec').textContent = 'Record'; setStatus(); };
+  rec.start(1000); $('rec').className = 'rec'; $('rec').textContent = 'Stop recording'; setStatus();
+});
+$('snap').addEventListener('click', () => view.toBlob(b => download(b, `fpv-${stamp()}.png`)));
+$('evdl').addEventListener('click', () => download(new Blob([events.map(e => JSON.stringify(e)).join('\n') + '\n'], {type: 'application/x-ndjson'}), `events-${stamp()}.jsonl`));
+$('clr').addEventListener('click', () => { events = []; $('log').textContent = ''; });
+$('full').addEventListener('click', () => { const st = document.querySelector('.stage'); (document.fullscreenElement ? document.exitFullscreen() : st.requestFullscreen()).catch(() => {}); });
+
+$('find').addEventListener('click', findCams);
+$('start').addEventListener('click', start);
+$('stop').addEventListener('click', () => { stop(); $('hint').hidden = false; });
+if (!navigator.mediaDevices) msg('Camera access needs https or http://localhost – see README.');
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
