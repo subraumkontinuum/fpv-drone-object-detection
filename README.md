@@ -120,6 +120,26 @@ python fpv_detect.py --source rtmp://127.0.0.1:1935/live
 
 Expect more latency on path B (encoding on the phone plus WiFi).
 
+## Example
+
+![VisDrone detections on city traffic footage](docs/example-visdrone.gif)
+
+Same footage, COCO model (left) vs. VisDrone model (right). VisDrone finds the scooters, cars
+and pedestrians the COCO model misses from above:
+
+![COCO vs VisDrone](docs/coco-vs-visdrone.jpg)
+
+| | COCO (yolo11n) | VisDrone (yolo11m) |
+|---|---|---|
+| Detections (26 s clip, conf 0.35) | 504 | 11,702 |
+| Motorbikes / scooters | 0 | 4,852 |
+| Cars | 337 | 2,918 |
+| People | 23 | 3,211 |
+| False "boat" / "train" | 89 | 0 |
+| Speed vs. yolo11n | 1x | ~7x slower |
+
+Footage: "Royalty-Free 4K Drone Footage | City Traffic | No Copyright" (SOURCE_LINK).
+
 ## Aerial model (VisDrone)
 
 The default `yolo11n.onnx` is trained on COCO (everyday photos, objects seen from the side).
