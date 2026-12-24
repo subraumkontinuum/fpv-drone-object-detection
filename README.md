@@ -10,6 +10,19 @@ Real-time object detection on the **analog video feed of a custom FPV drone**, r
 
 <!-- VIDEO_PLAYER -->
 
+## Screenshots
+
+**Browser ground station**: plug in the receiver, open the page, done. VisDrone model, every object with its own ID.
+
+![Browser ground station](docs/screenshot-web.png)
+
+<table>
+<tr>
+<td width="62%"><b>Python viewer</b> (<code>fpv_detect.py</code>): IDs on the boxes, unique counts per class top left, fps and inference time bottom left.<br><br><img src="docs/screenshot-python.jpg" alt="Python viewer"></td>
+<td width="38%"><b>Live panel</b>: fps, inference time, objects in view, signal state and the unique objects seen since start.<br><br><img src="docs/screenshot-live.png" alt="Live panel"></td>
+</tr>
+</table>
+
 It joins two projects:
 
 - [fpv-5inch-build](https://github.com/subraumkontinuum/fpv-5inch-build): the drone, its analog camera, OSD and VTX
@@ -36,7 +49,6 @@ Three ways to use it:
 
 ## Browser app
 
-![Browser ground station](docs/web-ui.png)
 
 `web/index.html` is a complete ground station that runs in Chrome or Edge: the receiver is opened as a camera (WebRTC) and YOLO11n runs in the page with ONNX Runtime Web (WebGPU, falls back to WASM on the CPU). Nothing is uploaded.
 
