@@ -142,7 +142,7 @@ and pedestrians the COCO model misses from above:
 | False "boat" / "train" | 89 | 0 |
 | Speed vs. yolo11n | 1x | ~7x slower |
 
-Footage: "Royalty-Free 4K Drone Footage | City Traffic | No Copyright" (SOURCE_LINK).
+Footage: "Royalty-Free 4K Drone Footage | City Traffic | No Copyright".
 
 ## Aerial model (VisDrone)
 
