@@ -1,8 +1,8 @@
-# FPV UVC object detection
+# FPV Drone Object Detection: YOLO on analog FPV video
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue) ![OpenCV](https://img.shields.io/badge/OpenCV-4%20%7C%205-green) ![Models](https://img.shields.io/badge/models-YOLO11%20COCO%20%7C%20VisDrone-orange) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-Real-time object detection on the **analog video feed of a custom FPV drone**, received by a 5.8 GHz USB-C (UVC/OTG) receiver.
+Real-time **YOLO object detection on the analog video feed of an FPV drone**. Plug a 5.8 GHz USB-C (UVC/OTG) receiver such as the Skydroid into a laptop and get cars, people and vehicles detected, tracked and counted live: in the browser (WebGPU, no install) or in Python. Includes a VisDrone model trained on aerial footage.
 
 ![VisDrone detections on city traffic drone footage](docs/example-visdrone.gif)
 
@@ -230,7 +230,7 @@ YOLO11n at 640×640 input took about 65 ms per frame on a 2-core cloud CPU durin
 ## Project structure
 
 ```
-fpv-uvc-object-detection/
+fpv-drone-object-detection/
 ├── web/index.html       # browser ground station (WebRTC + ONNX Runtime Web)
 ├── fpv_detect.py        # capture, signal check, YOLO11n, display/stream/record/log
 ├── download_model.py    # fetches yolo11n.onnx
