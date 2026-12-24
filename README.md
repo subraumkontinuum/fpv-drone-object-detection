@@ -120,6 +120,27 @@ python fpv_detect.py --source rtmp://127.0.0.1:1935/live
 
 Expect more latency on path B (encoding on the phone plus WiFi).
 
+## Aerial model (VisDrone)
+
+The default `yolo11n.onnx` is trained on COCO (everyday photos, objects seen from the side).
+From a drone's view, especially straight down, it misses most cars and people.
+A model fine-tuned on [VisDrone](https://github.com/VisDrone/VisDrone-Dataset) knows
+the aerial view: pedestrian, people, bicycle, car, van, truck, tricycle, awning-tricycle, bus, motor.
+
+```bash
+pip install ultralytics huggingface_hub
+python get_visdrone_model.py            # writes visdrone.onnx (default: dronefreak/visdrone-yolov11m)
+python fpv_detect.py --device 1 --model visdrone
+```
+
+- `--repo erbayat/yolov11n-visdrone` gives a smaller, faster but less accurate model.
+- `--imgsz 960` helps with small objects but costs speed.
+- In the browser app pick **Model → VisDrone**; it loads `visdrone.onnx` from the repo folder.
+- Class names and input size are read from the model file, so any Ultralytics ONNX export works
+  (`--weights my.onnx`, or the file picker in the browser).
+
+Weights derive from Ultralytics YOLO (AGPL-3.0); the VisDrone dataset is for academic use.
+
 ## Options
 
 | Flag | Meaning |

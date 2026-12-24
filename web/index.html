@@ -67,10 +67,11 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       <div class="row"><button id="find">Find</button><button id="start" class="pri">Start</button><button id="stop">Stop</button></div>
     </fieldset>
     <fieldset><legend>Model</legend>
+      <label>Model <select id="mset"><option value="yolo11n.onnx">COCO – everyday objects</option><option value="visdrone.onnx">VisDrone – aerial view</option></select></label>
       <label>Engine <select id="ep"><option value="webgpu">WebGPU (fast)</option><option value="wasm">WASM (CPU)</option></select></label>
       <label>Model file <input type="file" id="mfile" accept=".onnx"></label>
-      <div class="row"><button id="mload">Load yolo11n.onnx</button></div>
-      <p class="note">Loads <code>yolo11n.onnx</code> next to this page, or pick the file above.</p>
+      <div class="row"><button id="mload">Load model</button></div>
+      <p class="note" id="minfo">Loads the selected model from the repo folder, or pick any YOLO .onnx file above.</p>
     </fieldset>
     <fieldset><legend>Detection</legend>
       <label>On <input type="checkbox" id="det" checked></label>
@@ -109,8 +110,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
 <script>
 {
-const LABELS = ['person','bicycle','car','motorbike','aeroplane','bus','train','truck','boat','traffic light','fire hydrant','stop sign','parking meter','bench','bird','cat','dog','horse','sheep','cow','elephant','bear','zebra','giraffe','backpack','umbrella','handbag','tie','suitcase','frisbee','skis','snowboard','sports ball','kite','baseball bat','baseball glove','skateboard','surfboard','tennis racket','bottle','wine glass','cup','fork','knife','spoon','bowl','banana','apple','sandwich','orange','broccoli','carrot','hot dog','pizza','donut','cake','chair','sofa','pottedplant','bed','diningtable','toilet','tvmonitor','laptop','mouse','remote','keyboard','cell phone','microwave','oven','toaster','sink','refrigerator','book','clock','vase','scissors','teddy bear','hair drier','toothbrush'];
-const SIZE = 640;
+const COCO = ['person','bicycle','car','motorbike','aeroplane','bus','train','truck','boat','traffic light','fire hydrant','stop sign','parking meter','bench','bird','cat','dog','horse','sheep','cow','elephant','bear','zebra','giraffe','backpack','umbrella','handbag','tie','suitcase','frisbee','skis','snowboard','sports ball','kite','baseball bat','baseball glove','skateboard','surfboard','tennis racket','bottle','wine glass','cup','fork','knife','spoon','bowl','banana','apple','sandwich','orange','broccoli','carrot','hot dog','pizza','donut','cake','chair','sofa','pottedplant','bed','diningtable','toilet','tvmonitor','laptop','mouse','remote','keyboard','cell phone','microwave','oven','toaster','sink','refrigerator','book','clock','vase','scissors','teddy bear','hair drier','toothbrush'];
+let LABELS = COCO, SIZE = 640;
 const $ = id => document.getElementById(id);
 const view = $('view'), ctx = view.getContext('2d'), vid = $('vid');
 const pre = document.createElement('canvas'); pre.width = pre.height = SIZE;
@@ -120,13 +121,13 @@ const sctx = sig.getContext('2d', {willReadFrequently: true});
 
 let stream = null, session = null, busy = false, dets = [], frameNo = 0, signalOk = true, signalWhy = '';
 let fps = 0, lastT = performance.now(), inferMs = 0, rec = null, chunks = [], events = [];
-const S = {conf: .45, every: 1, det: true, sig: true, thr: .85, boxes: true, hud: true, br: 100, ct: 100, classes: '', ep: 'webgpu', res: '720x480', cam: ''};
+const S = {model: 'yolo11n.onnx', conf: .45, every: 1, det: true, sig: true, thr: .85, boxes: true, hud: true, br: 100, ct: 100, classes: '', ep: 'webgpu', res: '720x480', cam: ''};
 
 // ---------- settings (remembered per browser)
 try { Object.assign(S, JSON.parse(localStorage.getItem('fpvgs') || '{}')); } catch (e) {}
 const save = () => { try { localStorage.setItem('fpvgs', JSON.stringify(S)); } catch (e) {} };
 const msg = t => $('msg').textContent = t;
-$('classlist').innerHTML = LABELS.map(l => `<option value="${l}">`).join('');
+
 
 function bindRange(id, key, fmt) {
   const el = $(id), out = $(id + 'v');
@@ -143,6 +144,7 @@ bindRange('ct', 'ct', v => v);
 $('classes').value = S.classes;
 $('classes').addEventListener('input', e => { S.classes = e.target.value; save(); });
 $('ep').value = S.ep; $('ep').addEventListener('change', e => { S.ep = e.target.value; save(); session = null; msg('Engine changed: load the model again.'); });
+$('mset').value = S.model; $('mset').addEventListener('change', e => { S.model = e.target.value; save(); loadModel(); });
 $('res').value = S.res; $('res').addEventListener('change', e => { S.res = e.target.value; save(); });
 
 function allowed() {
@@ -195,18 +197,34 @@ async function loadModel(buf) {
       try { if (await navigator.gpu.requestAdapter()) eps = ['webgpu', 'wasm']; } catch (e) {}
     }
     if (!buf) {
-      for (const url of ['yolo11n.onnx', '../yolo11n.onnx']) {
+      for (const url of [S.model, '../' + S.model]) {
         const r = await fetch(url).catch(() => null);
         if (r && r.ok) { buf = await r.arrayBuffer(); break; }
       }
-      if (!buf) throw new Error('yolo11n.onnx not found next to the page – pick the file under Model.');
+      if (!buf) throw new Error(`${S.model} not found – ${S.model === 'visdrone.onnx' ? 'run get_visdrone_model.py' : 'run download_model.py'} or pick the file under Model.`);
     }
+    readMeta(buf);
     session = await ort.InferenceSession.create(buf, {executionProviders: eps, graphOptimizationLevel: 'all'});
     msg(eps[0] === 'webgpu' ? 'Model ready (WebGPU).' : 'Model ready (WASM on CPU' + (S.ep === 'webgpu' ? ', no WebGPU available' : '') + ').'); setStatus();
   } catch (e) { session = null; msg(e.message); setStatus(); }
 }
 $('mload').addEventListener('click', () => loadModel());
 $('mfile').addEventListener('change', async e => { const f = e.target.files[0]; if (f) loadModel(await f.arrayBuffer()); });
+
+// Ultralytics ONNX files store class names and input size as metadata text
+function readMeta(buf) {
+  const bytes = new Uint8Array(buf), tail = bytes.subarray(Math.max(0, bytes.length - 65536));
+  const txt = new TextDecoder('latin1').decode(tail);
+  const names = [...(txt.match(/\{0: '[^}]*\}/g) || [''])].pop();
+  const found = [...names.matchAll(/(\d+): '([^']*)'/g)].map(m => m[2]);
+  LABELS = found.length ? found : COCO;
+  const sz = txt.match(/\[(\d{3,4}), \d{3,4}\]/);
+  SIZE = sz ? +sz[1] : 640;
+  pre.width = pre.height = SIZE;
+  colors = LABELS.map((_, i) => `hsl(${(i * 47) % 360} 90% 60%)`);
+  $('classlist').innerHTML = LABELS.map(l => `<option value="${l.replace(/[<>&"]/g, '')}">`).join('');
+  $('minfo').textContent = `${LABELS.length} classes, ${SIZE}px input: ${LABELS.slice(0, 12).join(', ')}${LABELS.length > 12 ? ', …' : ''}`;
+}
 
 // ---------- analog signal check (flat screen or static)
 function checkSignal() {
@@ -271,7 +289,7 @@ function nms(boxes, thr) {
 }
 
 // ---------- drawing
-const colors = LABELS.map((_, i) => `hsl(${(i * 47) % 360} 90% 60%)`);
+let colors = LABELS.map((_, i) => `hsl(${(i * 47) % 360} 90% 60%)`);
 function draw() {
   ctx.filter = `brightness(${S.br}%) contrast(${S.ct}%)`;
   ctx.drawImage(vid, 0, 0, view.width, view.height);

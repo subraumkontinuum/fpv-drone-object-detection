@@ -14,8 +14,10 @@ Examples:
     python fpv_detect.py --device 1 --http 8080  # watch in a browser on the LAN
     python fpv_detect.py --device 1 --classes person,car --record flight.mp4 --events events.jsonl
     python fpv_detect.py --source rtmp://127.0.0.1:1935/live   # phone relays the feed via RTMP
+    python fpv_detect.py --device 1 --model visdrone           # model trained on aerial footage
 """
 import argparse
+import ast
 import json
 import os
 import sys
@@ -25,6 +27,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 import numpy as np
+
+MODELS = {"coco": "yolo11n.onnx", "visdrone": "visdrone.onnx"}
 
 BACKENDS = {
     "auto": None,
@@ -185,8 +189,21 @@ class YoloModel:
                      if p in ort.get_available_providers()]
         self.sess = ort.InferenceSession(weights, sess_options=opts, providers=providers)
         self.input_name = self.sess.get_inputs()[0].name
-        self.size = input_size
         self.provider = self.sess.get_providers()[0]
+        # Ultralytics exports carry class names and input size as metadata
+        meta = self.sess.get_modelmeta().custom_metadata_map
+        self.names = None
+        try:
+            names = ast.literal_eval(meta.get("names", ""))
+            self.names = [names[i] for i in sorted(names)]
+        except (ValueError, SyntaxError, TypeError, KeyError):
+            pass
+        try:
+            self.size = int(ast.literal_eval(meta.get("imgsz", ""))[0])
+        except (ValueError, SyntaxError, TypeError, IndexError):
+            shape = self.sess.get_inputs()[0].shape
+            self.size = shape[2] if isinstance(shape[2], int) else input_size
+        self.description = meta.get("description", "")
 
     def detect(self, frame, conf, allowed=None):
         ih, iw = frame.shape[:2]
@@ -312,8 +329,10 @@ def parse_args():
     ap.add_argument("--backend", choices=list(BACKENDS), default=default_backend())
     ap.add_argument("--width", type=int, default=0, help="request capture width (e.g. 720)")
     ap.add_argument("--height", type=int, default=0, help="request capture height (e.g. 480)")
-    ap.add_argument("--weights", default="yolo11n.onnx")
-    ap.add_argument("--labels", default="labels.txt")
+    ap.add_argument("--model", choices=list(MODELS), default="coco",
+                    help="coco = everyday objects (yolo11n.onnx); visdrone = aerial view (visdrone.onnx)")
+    ap.add_argument("--weights", help="path to any YOLO ONNX model (overrides --model)")
+    ap.add_argument("--labels", help="class names file; default: names stored in the model, else labels.txt")
     ap.add_argument("--conf", type=float, default=0.45, help="confidence threshold")
     ap.add_argument("--classes", help="only these classes, comma separated (e.g. person,car)")
     ap.add_argument("--every", type=int, default=1, help="run detection every N frames, reuse boxes between")
@@ -337,21 +356,26 @@ def main():
         list_devices(a.backend)
         return
 
-    for path, hint in ((a.labels, "labels.txt ships with the repo"),
-                       (a.weights, "run: python download_model.py")):
-        if not os.path.exists(path):
-            sys.exit(f"Missing {path} - {hint}")
-    labels = load_labels(a.labels)
+    weights = a.weights or MODELS[a.model]
+    if not os.path.exists(weights):
+        hint = "python download_model.py" if a.model == "coco" else "python get_visdrone_model.py"
+        sys.exit(f"Missing {weights} - run: {hint}")
+    model = YoloModel(weights, threads=a.threads)
+    if a.labels:
+        labels = load_labels(a.labels)
+    elif model.names:
+        labels = model.names
+    else:
+        labels = load_labels("labels.txt")
+    print(f"Model: {weights} on {model.provider}, {len(labels)} classes, input {model.size}px")
     allowed = None
     if a.classes:
         names = [c.strip() for c in a.classes.split(",") if c.strip()]
         unknown = [n for n in names if n not in labels]
         if unknown:
-            sys.exit(f"Unknown classes: {', '.join(unknown)} (see labels.txt)")
+            sys.exit(f"Unknown classes: {', '.join(unknown)}. This model knows: {', '.join(labels)}")
         allowed = {labels.index(n) for n in names}
 
-    model = YoloModel(a.weights, threads=a.threads)
-    print(f"Model: {a.weights} on {model.provider}")
 
     source = a.source if a.source else (a.device if a.device is not None else 1)
     is_file = isinstance(source, str) and os.path.exists(source)
