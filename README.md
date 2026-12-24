@@ -1,8 +1,14 @@
 # FPV UVC object detection
 
-![Python](https://img.shields.io/badge/python-3.9%2B-blue) ![OpenCV](https://img.shields.io/badge/OpenCV-4%20%7C%205-green) ![YOLO11n](https://img.shields.io/badge/model-YOLO11n%20ONNX-orange) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![Python](https://img.shields.io/badge/python-3.9%2B-blue) ![OpenCV](https://img.shields.io/badge/OpenCV-4%20%7C%205-green) ![Models](https://img.shields.io/badge/models-YOLO11%20COCO%20%7C%20VisDrone-orange) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
 Real-time object detection on the **analog video feed of a custom FPV drone**, received by a 5.8 GHz USB-C (UVC/OTG) receiver.
+
+![VisDrone detections on city traffic drone footage](docs/example-visdrone.gif)
+
+▶ **[Watch the full 26 s example video](docs/example-visdrone.mp4)** (VisDrone model, cars, scooters and pedestrians from above)
+
+<!-- VIDEO_PLAYER -->
 
 It joins two projects:
 
@@ -121,8 +127,6 @@ python fpv_detect.py --source rtmp://127.0.0.1:1935/live
 Expect more latency on path B (encoding on the phone plus WiFi).
 
 ## Example
-
-![VisDrone detections on city traffic footage](docs/example-visdrone.gif)
 
 Same footage, COCO model (left) vs. VisDrone model (right). VisDrone finds the scooters, cars
 and pedestrians the COCO model misses from above:
