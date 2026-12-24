@@ -18,8 +18,8 @@ Real-time object detection on the **analog video feed of a custom FPV drone**, r
 
 <table>
 <tr>
-<td width="62%"><b>Python viewer</b> (<code>fpv_detect.py</code>): IDs on the boxes, unique counts per class top left, fps and inference time bottom left.<br><br><img src="docs/screenshot-python.jpg" alt="Python viewer"></td>
-<td width="38%"><b>Live panel</b>: fps, inference time, objects in view, signal state and the unique objects seen since start.<br><br><img src="docs/screenshot-live.png" alt="Live panel"></td>
+<td width="62%" valign="top"><b>Python viewer</b> (<code>fpv_detect.py</code>): IDs on the boxes, unique counts per class top left, fps and inference time bottom left.<br><br><img src="docs/screenshot-python.jpg" alt="Python viewer"></td>
+<td width="38%" valign="top"><b>Live panel</b>: fps, inference time, objects in view, signal state and the unique objects seen since start.<br><br><img src="docs/screenshot-live.png" alt="Live panel"></td>
 </tr>
 </table>
 
