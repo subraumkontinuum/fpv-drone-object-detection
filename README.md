@@ -110,13 +110,38 @@ The built-in laptop camera is usually `0`, the receiver `1`. Unplug the receiver
 
 ```bash
 python fpv_detect.py --device 1
-python fpv_detect.py --device 1 --http 8080                    # also watch on phone/tablet: http://<laptop-ip>:8080/
+python fpv_detect.py --device 1 --http 8080                    # also watch on phone, tablet or Meta Quest: http://<laptop-ip>:8080/
 python fpv_detect.py --device 1 --classes person,car,bicycle
 python fpv_detect.py --device 1 --record flight.mp4 --record-raw raw.mp4 --events events.jsonl
 python fpv_detect.py --device 1 --every 2                      # slower CPU
 ```
 
 Press `q` in the window to quit; `Ctrl+C` headless.
+
+## Watching the detection in a Meta Quest
+
+The annotated feed can be shown in the Meta Quest browser, next to the pilot's direct FPV window (Meta Quest HDMI Link):
+
+```
+VTX ──► receiver 1 ─ OTG ─► Meta Quest 2: HDMI Link (pilot view, lowest delay)
+    └─► receiver 2 ─ USB ─► laptop: fpv_detect.py --http 8080 ─ Wi-Fi ─► Quest browser (detection window)
+```
+
+1. Laptop and Quest on the **same Wi-Fi** (in the field: a phone hotspot both join).
+2. On the laptop:
+
+    ```bash
+    python fpv_detect.py --device 1 --model visdrone --http 8080 --no-window
+    ```
+
+    The script prints the address, e.g. `Browser view (phone, PC, Meta Quest): http://192.168.1.23:8080/`.
+3. **Windows:** allow Python through the firewall for *private networks* when asked (otherwise the Quest cannot connect).
+4. In the Quest: open the **Browser**, enter the address, place the window next to the HDMI Link window.
+5. Bandwidth or stutter: `--http-quality 50` (smaller JPEGs) or `--every 2` (detection every second frame).
+
+**Delay:** each frame goes through capture, detection, JPEG and Wi-Fi, so expect roughly 100–200 ms more than the direct feed (measure it with a stopwatch in front of the camera). Fly with the direct HDMI Link view; the detection window is for watching. With only one receiver, the pilot view itself would come through this path and carry the full delay.
+
+The stream serves each new frame as soon as it is ready (no fixed frame rate), and any number of viewers can connect: Quest, phones, other PCs.
 
 ## Path B: phone as ground station
 
@@ -203,7 +228,8 @@ Weights derive from Ultralytics YOLO (AGPL-3.0); the VisDrone dataset is for aca
 | `--threads N` | ONNX Runtime CPU threads (default: half the cores) |
 | `--no-signal-check` | detect even on static |
 | `--static-threshold` | neighbour-pixel correlation below this counts as static (default 0.85) |
-| `--http PORT` | MJPEG browser stream |
+| `--http PORT` | MJPEG browser stream (phone, PC, Meta Quest), prints the LAN address |
+| `--http-quality Q` | JPEG quality of the stream, 30–95 (default 80) |
 | `--no-window` | headless |
 | `--record FILE` | annotated video |
 | `--record-raw FILE` | raw video without overlays |

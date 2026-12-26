@@ -383,11 +383,17 @@ def draw_hud(frame, fps, infer_ms, n_dets, signal_ok, reason, totals=None, label
 # ---------------------------------------------------------------- browser stream
 
 class MjpegServer:
-    """Serves the latest annotated frame as MJPEG plus a minimal viewer page."""
+    """Serves the latest annotated frame as MJPEG plus a minimal viewer page.
 
-    def __init__(self, port):
-        self.lock = threading.Lock()
+    Each client gets a frame as soon as a new one is published (no fixed rate),
+    which keeps the delay low for viewers such as the Meta Quest browser.
+    """
+
+    def __init__(self, port, quality=80):
+        self.cond = threading.Condition()
         self.jpeg = None
+        self.seq = 0
+        self.quality = quality
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -395,21 +401,27 @@ class MjpegServer:
                 if self.path.startswith("/stream"):
                     self.send_response(200)
                     self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                    self.send_header("Cache-Control", "no-cache, no-store")
+                    self.send_header("Pragma", "no-cache")
                     self.end_headers()
+                    last = -1
                     try:
                         while True:
-                            with outer.lock:
-                                img = outer.jpeg
+                            with outer.cond:
+                                outer.cond.wait_for(lambda: outer.seq != last, timeout=2.0)
+                                img, last = outer.jpeg, outer.seq
                             if img:
                                 self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                                                 + str(len(img)).encode() + b"\r\n\r\n" + img)
-                            time.sleep(1 / 25)
-                    except (BrokenPipeError, ConnectionResetError):
+                                                 + str(len(img)).encode() + b"\r\n\r\n" + img + b"\r\n")
+                                self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                         pass
                     return
-                body = (b"<!doctype html><title>FPV detection</title>"
+                body = (b"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                        b"<title>FPV detection</title>"
                         b"<body style='margin:0;background:#000'>"
-                        b"<img src='/stream' style='width:100%;height:100vh;object-fit:contain'></body>")
+                        b"<img src='/stream' alt='FPV detection stream' "
+                        b"style='width:100vw;height:100vh;object-fit:contain'></body>")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Content-Length", str(len(body)))
@@ -420,17 +432,41 @@ class MjpegServer:
                 pass
 
         self.httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+        self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        print(f"Browser view: http://<this-pc>:{port}/")
+        for ip in local_ips():
+            print(f"Browser view (phone, PC, Meta Quest): http://{ip}:{port}/")
 
     def publish(self, frame):
-        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
         if ok:
-            with self.lock:
+            with self.cond:
                 self.jpeg = buf.tobytes()
+                self.seq += 1
+                self.cond.notify_all()
 
     def stop(self):
         self.httpd.shutdown()
+
+
+def local_ips():
+    """LAN addresses of this machine, for the viewer URL (falls back to a placeholder)."""
+    import socket
+    ips = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))  # no packet is sent; only picks the outgoing interface
+        ips.add(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    ips = sorted(ip for ip in ips if not ip.startswith("127."))
+    return ips or ["<this-pc>"]
 
 
 # ---------------------------------------------------------------- main
@@ -455,7 +491,8 @@ def parse_args():
     ap.add_argument("--no-signal-check", action="store_true", help="always run detection, even on static")
     ap.add_argument("--static-threshold", type=float, default=0.85,
                     help="neighbour-pixel correlation below this counts as static (0..1)")
-    ap.add_argument("--http", type=int, metavar="PORT", help="serve the annotated feed as MJPEG")
+    ap.add_argument("--http", type=int, metavar="PORT", help="serve the annotated feed as MJPEG (browser, phone, Meta Quest)")
+    ap.add_argument("--http-quality", type=int, default=80, metavar="Q", help="JPEG quality of the stream, 30-95 (lower = less bandwidth)")
     ap.add_argument("--no-window", action="store_true", help="no OpenCV window (headless)")
     ap.add_argument("--record", metavar="FILE", help="write annotated video (.mp4)")
     ap.add_argument("--record-raw", metavar="FILE", help="write the raw feed without overlays (.mp4)")
@@ -503,7 +540,7 @@ def main():
                                reconnect=0 if is_file else a.reconnect, sequential=is_file)
     print(f"Source: {source}" + ("" if isinstance(source, str) else f" (backend {a.backend})"))
 
-    server = MjpegServer(a.http) if a.http else None
+    server = MjpegServer(a.http, max(30, min(95, a.http_quality))) if a.http else None
     show = not a.no_window and (not sys.platform.startswith("linux") or os.environ.get("DISPLAY"))
     events = open(a.events, "a") if a.events else None
     writer = raw_writer = None
